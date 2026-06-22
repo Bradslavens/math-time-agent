@@ -11,12 +11,13 @@ Run these with:
     ./venv/bin/python -m unittest -v
 """
 
+import json
 import random
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent import calculator, current_time, roll_dice, send_email, check_inbox
+from agent import calculator, current_time, roll_dice, run_agent, send_email, check_inbox
 
 
 class TestCalculator(unittest.TestCase):
@@ -66,6 +67,16 @@ class TestRollDice(unittest.TestCase):
             value = int(result.split("[")[1].split("]")[0])
             self.assertGreaterEqual(value, 1)
             self.assertLessEqual(value, 6)
+
+    def test_rejects_excessive_count(self):
+        # A model tricked (e.g. by prompt injection) into requesting a huge
+        # count shouldn't be able to hang/exhaust memory on the process.
+        with self.assertRaises(ValueError):
+            roll_dice(sides=6, count=10_000_000)
+
+    def test_rejects_excessive_sides(self):
+        with self.assertRaises(ValueError):
+            roll_dice(sides=10_000_000, count=1)
 
 
 class TestSendEmail(unittest.TestCase):
@@ -192,6 +203,31 @@ class TestWatchEmailToolSafety(unittest.TestCase):
 
         mock_run_agent.assert_called_once()
         mock_send_email.assert_called_once_with("Trusted <trusted@example.com>", "Re: hi", "It's noon.")
+
+
+class TestRunAgentToolErrorHandling(unittest.TestCase):
+    @patch("agent.client")
+    def test_tool_error_is_reported_back_to_model_not_raised(self, mock_client):
+        # Simulate the model requesting a tool call with bad args (e.g. it
+        # got talked into passing an out-of-range value), then recovering
+        # once it sees the error message instead of crashing the process.
+        bad_call = SimpleNamespace(
+            id="call_1",
+            function=SimpleNamespace(
+                name="roll_dice", arguments=json.dumps({"count": 10_000_000})
+            ),
+        )
+        first_response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[bad_call], content=None))]
+        )
+        final_response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=None, content="I can't roll that many dice."))]
+        )
+        mock_client.chat.completions.create.side_effect = [first_response, final_response]
+
+        result = run_agent("Roll 10 million dice")
+
+        self.assertEqual(result, "I can't roll that many dice.")
 
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ extra emails or a reply loop on its own.
 The model is set near the top of `agent.py`:
 
 ```python
-MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+MODEL = "google/gemma-4-31b-it:free"
 ```
 
 It must be a model that supports **tool calling**. OpenRouter's free model
