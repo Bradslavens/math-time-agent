@@ -47,7 +47,7 @@ client = OpenAI(
 # The model the agent uses as its brain. This free model supports tool calls.
 # If you ever see an error about tools not being supported, swap this line for
 # another model from https://openrouter.ai/models (see the README for picks).
-MODEL = "anthropic/claude-opus-4.8"
+MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 
 # ---------------------------------------------------------------------------
 # 1b. Connect to AgentMail (email for the agent)
@@ -136,7 +136,12 @@ def send_email(to: str, subject: str, body: str) -> str:
 
 
 def check_inbox(limit: int = 5) -> str:
-    """List the most recent emails received in the agent's inbox."""
+    """List the most recent emails received in the agent's inbox.
+
+    messages.list() returns lightweight summaries (with a short `preview`,
+    not the full body) — that's all we need here, so we use it as-is rather
+    than fetching each full message.
+    """
     inbox_id = _get_inbox_id()
     result = agentmail_client.inboxes.messages.list(inbox_id, limit=limit)
     if not result.messages:
@@ -145,8 +150,7 @@ def check_inbox(limit: int = 5) -> str:
     lines = []
     for msg in result.messages:
         sender = msg.from_ or "unknown sender"
-        preview = msg.extracted_text or msg.text or msg.preview or ""
-        lines.append(f"From: {sender} | Subject: {msg.subject} | {preview[:200]}")
+        lines.append(f"From: {sender} | Subject: {msg.subject} | {msg.preview or ''}")
     return "\n".join(lines)
 
 
@@ -257,7 +261,7 @@ TOOLS_SPEC = [
 # ---------------------------------------------------------------------------
 # 4. The agent loop
 # ---------------------------------------------------------------------------
-def _call_model(messages):
+def _call_model(messages, tools_spec):
     """Send the conversation to the LLM, retrying if the model is rate-limited.
 
     Free models are shared by lots of people, so they often reply with a 429
@@ -269,7 +273,7 @@ def _call_model(messages):
             return client.chat.completions.create(
                 model=MODEL,
                 messages=messages,
-                tools=TOOLS_SPEC,   # tell the model which tools it may use
+                tools=tools_spec,   # tell the model which tools it may use
             )
         except RateLimitError:
             if attempt == 3:
@@ -278,14 +282,18 @@ def _call_model(messages):
             time.sleep(5)
 
 
-def run_agent(user_question: str) -> str:
+def run_agent(user_question: str, tools_spec=TOOLS_SPEC, tool_functions=TOOL_FUNCTIONS) -> str:
+    """Run the agent loop. Callers can pass a restricted tools_spec/tool_functions
+    (see watch_email.py) so the model can't use certain tools in that context —
+    e.g. so it can't call send_email itself while we're already replying to an
+    email, which would send a confusing extra message."""
     # The conversation so far. We start with the user's question.
     messages = [{"role": "user", "content": user_question}]
 
     # Keep looping until the model gives a final answer (a safety cap of 10
     # rounds prevents an accidental infinite loop).
     for _ in range(10):
-        response = _call_model(messages)
+        response = _call_model(messages, tools_spec)
         reply = response.choices[0].message
 
         # If the model did NOT ask for a tool, it's done — return its answer.
@@ -299,7 +307,7 @@ def run_agent(user_question: str) -> str:
             args = json.loads(call.function.arguments or "{}")
             print(f"   [agent is calling tool: {name}({args})]")
 
-            result = TOOL_FUNCTIONS[name](**args)
+            result = tool_functions[name](**args)
 
             # Hand the tool's result back to the model so it can continue.
             messages.append({

@@ -35,6 +35,33 @@ plus a handful of toy tools — a calculator, a clock, a dice roller, and email
    Then try: `What's 1487 * 23, and what time is it?`
    Or: `Check my inbox for new emails.` / `Send an email to a@b.com saying hi.`
 
+## Emailing the agent a question
+
+`watch_email.py` lets you email the agent directly and get an answer back —
+e.g. send "What is 2+3 and what time is it?" to the agent's inbox address and
+it replies with the answer.
+
+Run it in its own terminal, separate from `agent.py`:
+```bash
+./venv/bin/python watch_email.py
+```
+
+It polls the inbox every 15 seconds for unread mail, answers each one using
+the same agent loop as the chat, replies via email, and marks the message as
+read. Find the agent's email address by running `python -c "from agent import _get_inbox_id; print(_get_inbox_id())"`,
+or check the AgentMail console. Stop it with `Ctrl+C`.
+
+**Only trusted senders get auto-replies.** Set `ALLOWED_SENDERS` in `.env` to
+a comma-separated list of email addresses; anyone else's mail gets marked
+read and ignored, with no reply or LLM call. This is on top of (not instead
+of) any allow list you configure in the AgentMail console — two independent
+checks are safer than one. Leave `ALLOWED_SENDERS` blank to disable the local
+check (not recommended).
+
+While replying to email, the model can use `calculator`/`current_time`/`roll_dice`
+but NOT `send_email`/`check_inbox` — that's deliberate, so it can't trigger
+extra emails or a reply loop on its own.
+
 ## How it works
 
 - `agent.py` is heavily commented — read it top to bottom.
@@ -51,7 +78,7 @@ plus a handful of toy tools — a calculator, a clock, a dice roller, and email
 The model is set near the top of `agent.py`:
 
 ```python
-MODEL = "meta-llama/llama-3.3-70b-instruct:free"
+MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 ```
 
 It must be a model that supports **tool calling**. OpenRouter's free model

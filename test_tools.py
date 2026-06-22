@@ -91,9 +91,7 @@ class TestCheckInbox(unittest.TestCase):
         fake_message = SimpleNamespace(
             from_="someone@example.com",
             subject="Hello",
-            extracted_text="Just saying hi.",
-            text=None,
-            preview=None,
+            preview="Just saying hi.",
         )
         mock_client.inboxes.messages.list.return_value = SimpleNamespace(
             messages=[fake_message]
@@ -116,6 +114,84 @@ class TestCheckInbox(unittest.TestCase):
         result = check_inbox()
 
         self.assertEqual(result, "No messages in the inbox.")
+
+
+class TestWatchEmailToolSafety(unittest.TestCase):
+    def test_reply_tools_exclude_email_tools(self):
+        from watch_email import _REPLY_TOOLS_SPEC, _REPLY_TOOL_FUNCTIONS
+
+        names = {t["function"]["name"] for t in _REPLY_TOOLS_SPEC}
+        self.assertNotIn("send_email", names)
+        self.assertNotIn("check_inbox", names)
+        self.assertNotIn("send_email", _REPLY_TOOL_FUNCTIONS)
+        self.assertNotIn("check_inbox", _REPLY_TOOL_FUNCTIONS)
+
+        # Sanity check we didn't accidentally strip everything.
+        self.assertIn("calculator", names)
+        self.assertIn("current_time", names)
+
+    @patch("watch_email._get_inbox_id", return_value="agent@agentmail.to")
+    @patch("watch_email.send_email")
+    @patch("watch_email.run_agent")
+    @patch("watch_email.agentmail_client")
+    def test_skips_message_from_own_inbox(self, mock_client, mock_run_agent, mock_send_email, mock_get_inbox_id):
+        from watch_email import _handle_message
+
+        own_message = SimpleNamespace(
+            from_="agent@agentmail.to",
+            subject="loop?",
+            extracted_text="hello",
+            text=None,
+            message_id="m1",
+        )
+
+        _handle_message("agent@agentmail.to", own_message)
+
+        mock_run_agent.assert_not_called()
+        mock_send_email.assert_not_called()
+
+    @patch("watch_email._ALLOWED_SENDERS", {"trusted@example.com"})
+    @patch("watch_email.send_email")
+    @patch("watch_email.run_agent")
+    @patch("watch_email.agentmail_client")
+    def test_ignores_sender_not_on_allow_list(self, mock_client, mock_run_agent, mock_send_email):
+        from watch_email import _handle_message
+
+        stranger_message = SimpleNamespace(
+            from_="Stranger <stranger@example.com>",
+            subject="hi",
+            extracted_text="What time is it?",
+            text=None,
+            message_id="m2",
+        )
+
+        _handle_message("agent@agentmail.to", stranger_message)
+
+        mock_run_agent.assert_not_called()
+        mock_send_email.assert_not_called()
+        mock_client.inboxes.messages.update.assert_called_once_with(
+            "agent@agentmail.to", "m2", add_labels=["read"], remove_labels=["unread"]
+        )
+
+    @patch("watch_email._ALLOWED_SENDERS", {"trusted@example.com"})
+    @patch("watch_email.send_email")
+    @patch("watch_email.run_agent", return_value="It's noon.")
+    @patch("watch_email.agentmail_client")
+    def test_replies_to_sender_on_allow_list(self, mock_client, mock_run_agent, mock_send_email):
+        from watch_email import _handle_message
+
+        trusted_message = SimpleNamespace(
+            from_="Trusted <trusted@example.com>",
+            subject="hi",
+            extracted_text="What time is it?",
+            text=None,
+            message_id="m3",
+        )
+
+        _handle_message("agent@agentmail.to", trusted_message)
+
+        mock_run_agent.assert_called_once()
+        mock_send_email.assert_called_once_with("Trusted <trusted@example.com>", "Re: hi", "It's noon.")
 
 
 if __name__ == "__main__":
